@@ -43,6 +43,7 @@
 #include <so3_math.h>
 #include <ros/ros.h>
 #include <Eigen/Core>
+#include <boost/filesystem.hpp>
 #include "IMU_Processing.hpp"
 #include <nav_msgs/Odometry.h>
 #include <nav_msgs/Path.h>
@@ -581,11 +582,13 @@ void publish_frame_world(const ros::Publisher & pubLaserCloudFull)
         if (pcl_wait_save->size() > 0 && pcd_save_interval > 0  && scan_wait_num >= pcd_save_interval)
         {
             pcd_index ++;
-            string all_points_dir(string(string(ROOT_DIR) + "PCD/scans_") + to_string(pcd_index) + string(".pcd"));
+            string pcd_dir(string(ROOT_DIR) + "PCD");
+            string all_points_dir(pcd_dir + "/scans_" + to_string(pcd_index) + ".pcd");
+            boost::filesystem::create_directories(pcd_dir);
             pcl::PCDWriter pcd_writer;
-            cout << "current scan saved to /PCD/" << all_points_dir << endl;
+            cout << "accumulated map saved to " << all_points_dir << " (points: " << pcl_wait_save->size() << ")" << endl;
             pcd_writer.writeBinary(all_points_dir, *pcl_wait_save);
-            pcl_wait_save->clear();
+            // Do NOT clear: this is a snapshot of the accumulated map so far.
             scan_wait_num = 0;
         }
     }
@@ -1127,14 +1130,15 @@ int main(int argc, char** argv)
     /**************** save map ****************/
     /* 1. make sure you have enough memories
     /* 2. pcd save will largely influence the real-time performences **/
-//    if (pcl_wait_save->size() > 0 && pcd_save_en)
-//    {
-//        string file_name = string("scans.pcd");
-//        string all_points_dir(string(string(ROOT_DIR) + "PCD/") + file_name);
-//        pcl::PCDWriter pcd_writer;
-//        cout << "current scan saved to /PCD/" << file_name<<endl;
-//        pcd_writer.writeBinary(all_points_dir, *pcl_wait_save);
-//    }
+    if (pcl_wait_save->size() > 0 && pcd_save_en)
+    {
+        string pcd_dir(string(ROOT_DIR) + "PCD");
+        string all_points_dir(pcd_dir + "/scans_final.pcd");
+        boost::filesystem::create_directories(pcd_dir);
+        pcl::PCDWriter pcd_writer;
+        cout << "final complete map saved to " << all_points_dir << " (points: " << pcl_wait_save->size() << ")" << endl;
+        pcd_writer.writeBinary(all_points_dir, *pcl_wait_save);
+    }
     //save_pcd_map();
     fout_out.close();
     fout_pre.close();
