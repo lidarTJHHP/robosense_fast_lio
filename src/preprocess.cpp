@@ -1,4 +1,8 @@
 #include "preprocess.h"
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <vector>
 
 #define RETURN0     0x00
 #define RETURN0AND1 0x10
@@ -298,134 +302,280 @@ void Preprocess::robosenseM1_handler(const sensor_msgs::PointCloud2::ConstPtr &m
     pl_surf.clear();
     pl_corn.clear();
     pl_full.clear();
-    pcl::PointCloud<robosenseM1_ros::Point> pl_orig;
-    pcl::fromROSMsg(*msg, pl_orig);
-    int plsize = pl_orig.size();
-    pl_corn.reserve(plsize);
-    pl_surf.reserve(plsize);
-    if (feature_enabled)
+
+    // Apollo RS-M1: x/y/z(float32), intensity(uint32), timestamp(float64), often height=1 (unorganized), no ring.
+    // Official rs_driver: may be organized + float intensity + ring. Parse fields manually to support both.
+    int off_x = -1, off_y = -1, off_z = -1, off_i = -1, off_t = -1, off_ring = -1;
+    uint8_t type_i = 0, type_t = 0, type_ring = 0;
+    for (size_t f = 0; f < msg->fields.size(); ++f)
     {
-        for (int i = 0; i < N_SCANS; i++)
+      const sensor_msgs::PointField &pf = msg->fields[f];
+      if (pf.name == "x") off_x = static_cast<int>(pf.offset);
+      else if (pf.name == "y") off_y = static_cast<int>(pf.offset);
+      else if (pf.name == "z") off_z = static_cast<int>(pf.offset);
+      else if (pf.name == "intensity")
+      {
+        off_i = static_cast<int>(pf.offset);
+        type_i = pf.datatype;
+      }
+      else if (pf.name == "timestamp" || pf.name == "time")
+      {
+        off_t = static_cast<int>(pf.offset);
+        type_t = pf.datatype;
+      }
+      else if (pf.name == "ring")
+      {
+        off_ring = static_cast<int>(pf.offset);
+        type_ring = pf.datatype;
+      }
+    }
+
+    if (off_x < 0 || off_y < 0 || off_z < 0 || off_t < 0)
+    {
+      ROS_ERROR_THROTTLE(1.0, "RSM1: need fields x,y,z,timestamp (got intensity=%d ring=%d)", off_i, off_ring);
+      start_time = msg->header.stamp.toSec();
+      end_time = start_time;
+      return;
+    }
+    if (type_t != sensor_msgs::PointField::FLOAT64 && type_t != sensor_msgs::PointField::FLOAT32)
+    {
+      ROS_ERROR_THROTTLE(1.0, "RSM1: timestamp/time must be float32/float64");
+      start_time = msg->header.stamp.toSec();
+      end_time = start_time;
+      return;
+    }
+
+    const size_t n = static_cast<size_t>(msg->width) * static_cast<size_t>(msg->height);
+    const uint32_t step = msg->point_step;
+    if (n == 0 || msg->data.empty() || num_sub_cloud < 1)
+    {
+      start_time = msg->header.stamp.toSec();
+      end_time = start_time;
+      return;
+    }
+
+    const uint8_t *data = &msg->data[0];
+    const double header_sec = msg->header.stamp.toSec();
+    const bool organized = (msg->height > 1);
+
+    auto read_ts_raw = [&](const uint8_t *p) -> double {
+      if (type_t == sensor_msgs::PointField::FLOAT64)
+      {
+        double ts = 0.0;
+        std::memcpy(&ts, p + off_t, sizeof(double));
+        return ts;
+      }
+      float ts_f = 0.f;
+      std::memcpy(&ts_f, p + off_t, sizeof(float));
+      return static_cast<double>(ts_f);
+    };
+
+    // Convert absolute timestamp to seconds (Apollo often stores ns in float64).
+    auto to_sec = [header_sec](double ts) -> double {
+      if (std::fabs(ts - header_sec) <= 10.0) return ts;
+      if (ts > 1e14) return ts * 1.0e-9;  // ns
+      if (ts > 1e11) return ts * 1.0e-6;  // us
+      if (ts > 1e8)  return ts * 1.0e-3;  // ms
+      return ts;
+    };
+
+    auto read_intensity = [&](const uint8_t *p) -> float {
+      if (off_i < 0) return 0.f;
+      if (type_i == sensor_msgs::PointField::FLOAT32)
+      {
+        float v = 0.f;
+        std::memcpy(&v, p + off_i, sizeof(float));
+        return v;
+      }
+      if (type_i == sensor_msgs::PointField::UINT32)
+      {
+        uint32_t v = 0;
+        std::memcpy(&v, p + off_i, sizeof(uint32_t));
+        return static_cast<float>(v);
+      }
+      if (type_i == sensor_msgs::PointField::UINT16)
+      {
+        uint16_t v = 0;
+        std::memcpy(&v, p + off_i, sizeof(uint16_t));
+        return static_cast<float>(v);
+      }
+      if (type_i == sensor_msgs::PointField::UINT8)
+      {
+        return static_cast<float>(*(p + off_i));
+      }
+      return 0.f;
+    };
+
+    auto read_ring = [&](const uint8_t *p) -> int {
+      if (off_ring < 0) return 0;
+      if (type_ring == sensor_msgs::PointField::UINT16)
+      {
+        uint16_t v = 0;
+        std::memcpy(&v, p + off_ring, sizeof(uint16_t));
+        return static_cast<int>(v);
+      }
+      if (type_ring == sensor_msgs::PointField::UINT8)
+      {
+        return static_cast<int>(*(p + off_ring));
+      }
+      return 0;
+    };
+
+    struct RawPt {
+      float x, y, z, intensity;
+      double t_sec;
+      int ring;
+      int col;  // organized: width index / channel
+    };
+
+    // Index ranges for sub-cloud split along the "height"/scan direction.
+    const int width = static_cast<int>(msg->width);
+    const int height = static_cast<int>(msg->height);
+    const int scan_len = organized ? height : static_cast<int>(n);
+    const int num_each = std::max(1, scan_len / num_sub_cloud);
+    const int h0 = num_each * i_sub_cloud;
+    const int h1 = (i_sub_cloud == num_sub_cloud - 1) ? scan_len : num_each * (i_sub_cloud + 1);
+
+    std::vector<RawPt> pts;
+    pts.reserve(static_cast<size_t>((h1 - h0) * (organized ? width : 1)) / std::max(1, point_filter_num));
+
+    double t0 = std::numeric_limits<double>::infinity();
+    double t1 = -std::numeric_limits<double>::infinity();
+
+    if (organized)
+    {
+      for (int w = 0; w < width; ++w)
+      {
+        for (int h = h0; h < h1; ++h)
         {
-            pl_buff[i].clear();
-            pl_buff[i].reserve(plsize);//too large?
+          const size_t idx = static_cast<size_t>(h) * static_cast<size_t>(width) + static_cast<size_t>(w);
+          const uint8_t *p = data + idx * step;
+          float x = 0.f, y = 0.f, z = 0.f;
+          std::memcpy(&x, p + off_x, sizeof(float));
+          std::memcpy(&y, p + off_y, sizeof(float));
+          std::memcpy(&z, p + off_z, sizeof(float));
+          if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+          const double ts = to_sec(read_ts_raw(p));
+          if (ts < t0) t0 = ts;
+          if (ts > t1) t1 = ts;
+          if (h % point_filter_num != 0) continue;
+          RawPt rp;
+          rp.x = x; rp.y = y; rp.z = z;
+          rp.intensity = read_intensity(p);
+          rp.t_sec = ts;
+          rp.ring = read_ring(p);
+          rp.col = w;
+          pts.push_back(rp);
         }
-        int num_point_each_sub_cloud = plsize/pl_orig.width/num_sub_cloud;
-        robosenseM1_ros::Point first_point = pl_orig.points[num_point_each_sub_cloud * i_sub_cloud];
-        for(int i_ori_width = 0; i_ori_width < pl_orig.width; i_ori_width ++){
-            for(int i_ori_height = num_point_each_sub_cloud * i_sub_cloud;
-                    i_ori_height < num_point_each_sub_cloud * (i_sub_cloud+1); i_ori_height ++) {
-
-                robosenseM1_ros::Point & ori_point = pl_orig.at(i_ori_width, i_ori_height);
-                if(i_ori_height == num_point_each_sub_cloud * i_sub_cloud){//record time of the first point
-                    start_time = ori_point.timestamp;
-                }else if(i_ori_height == num_point_each_sub_cloud * (i_sub_cloud+1) - 1){//record time of the last point
-                    end_time = ori_point.timestamp;
-                }
-                if (i_ori_height % point_filter_num != 0) {continue;}
-
-                double range = ori_point.x * ori_point.x + ori_point.y * ori_point.y + ori_point.z * ori_point.z;
-                if(sqrt(range) < 150 && sqrt(range) > blind){
-
-                    Eigen::Vector3d pt_vec;
-                    PointType added_pt;
-                    added_pt.x = ori_point.x;
-                    added_pt.y = ori_point.y;
-                    added_pt.z = ori_point.z;
-                    added_pt.intensity = ori_point.intensity;
-                    added_pt.normal_x = 0;
-                    added_pt.normal_y = 0;
-                    added_pt.normal_z = 0;
-                    added_pt.curvature = (ori_point.timestamp-start_time) * time_unit_scale; // curvature unit: ms  time_unit_scale
-                    if(i_ori_width < N_SCANS){
-                        pl_buff[i_ori_width].push_back(added_pt);
-                    }
-                }
-            }
-        }
-        for (int j = 0; j < N_SCANS; j++)
-        {
-            PointCloudXYZI &pl = pl_buff[j];
-            int linesize = pl.size();
-            vector<orgtype> &types = typess[j];
-            types.clear();
-            types.resize(linesize);
-            linesize--;
-            for (uint i = 0; i < linesize; i++)
-            {
-                types[i].range = sqrt(pl[i].x * pl[i].x + pl[i].y * pl[i].y);
-                vx = pl[i].x - pl[i + 1].x;
-                vy = pl[i].y - pl[i + 1].y;
-                vz = pl[i].z - pl[i + 1].z;
-                types[i].dista = vx * vx + vy * vy + vz * vz;
-            }
-            types[linesize].range = sqrt(pl[linesize].x * pl[linesize].x + pl[linesize].y * pl[linesize].y);
-            give_feature(pl, types);
-        }
+      }
     }
     else
     {
-        double time_stamp = msg->header.stamp.toSec();
-        //std::cout <<setprecision(18) << "\ntime_stamp of msg " << time_stamp <<std::endl;
-        // cout << "===================================" << endl;
-         //printf("Pt size = %d, N_SCANS = %d\r\n", plsize, N_SCANS);
-        std::vector<double> time_stamp_of_points;
-
-        //reordered
-        int num_point_each_sub_cloud = plsize/pl_orig.width/num_sub_cloud;
-        robosenseM1_ros::Point first_point = pl_orig.points[num_point_each_sub_cloud * i_sub_cloud];
-        for(int i_ori_width = 0; i_ori_width < pl_orig.width; i_ori_width ++){
-            for(int i_ori_height = num_point_each_sub_cloud * i_sub_cloud;
-                    i_ori_height < num_point_each_sub_cloud * (i_sub_cloud+1); i_ori_height ++) {
-
-                robosenseM1_ros::Point & ori_point = pl_orig.at(i_ori_width, i_ori_height);
-                if(i_ori_height == num_point_each_sub_cloud * i_sub_cloud){//record time of the first point
-                    start_time = ori_point.timestamp;
-                }else if(i_ori_height == num_point_each_sub_cloud * (i_sub_cloud+1) - 1){//record time of the last point
-                    end_time = ori_point.timestamp;
-                }
-                if (i_ori_height % point_filter_num != 0) {continue;}
-                //downsample airy lidar points
-//                if (i_ori_height % int(ori_point.ring /3.0 +1) != 0) {continue;}
-
-                double range = sqrt(ori_point.x * ori_point.x + ori_point.y * ori_point.y + ori_point.z * ori_point.z);
-//                if(range> 30){
-//                    if (i_ori_height % 1 != 0) {continue;}
-//                } else if(range> 20){
-//                    if (i_ori_height % 2 != 0) {continue;}
-//                } else if(range> 10) {
-//                    if (i_ori_height % 5 != 0) { continue; }
-//                } else if(range> 5) {
-//                    if (i_ori_height % 8 != 0) { continue; }
-//                } else if(range> 0) {
-//                    if (i_ori_height % 10 != 0) { continue; }
-//                }
-                if(range < 150 && range > blind){
-
-                    Eigen::Vector3d pt_vec;
-                    PointType added_pt;
-                    added_pt.x = ori_point.x;
-                    added_pt.y = ori_point.y;
-                    added_pt.z = ori_point.z;
-                    added_pt.intensity = ori_point.intensity;
-                    added_pt.normal_x = 0;
-                    added_pt.normal_y = 0;
-                    added_pt.normal_z = 0;
-                    added_pt.curvature = (ori_point.timestamp-start_time) * time_unit_scale; // curvature unit: ms  time_unit_scale
-                    time_stamp_of_points.push_back(added_pt.curvature);
-                    pl_surf.points.push_back(added_pt);
-                }
-
-            }
-        }
-        //last_time_stamp = time_stamp;
-        std::sort(time_stamp_of_points.begin(), time_stamp_of_points.end());
-/*        std::cout<<setprecision(18)<< "pl surf timestamp:\n" << "min "<< time_stamp_of_points.front()  <<
-                 " max " << time_stamp_of_points.back()<<std::endl;*/
-        std::cout        << " point_size_downsample: "<< pl_surf.size()<<std::endl;
+      // Unorganized Apollo cloud: height==1, width==N. Use linear indexing (no pcl::at).
+      for (int i = h0; i < h1; ++i)
+      {
+        const uint8_t *p = data + static_cast<size_t>(i) * step;
+        float x = 0.f, y = 0.f, z = 0.f;
+        std::memcpy(&x, p + off_x, sizeof(float));
+        std::memcpy(&y, p + off_y, sizeof(float));
+        std::memcpy(&z, p + off_z, sizeof(float));
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+        const double ts = to_sec(read_ts_raw(p));
+        if (ts < t0) t0 = ts;
+        if (ts > t1) t1 = ts;
+        if (i % point_filter_num != 0) continue;
+        RawPt rp;
+        rp.x = x; rp.y = y; rp.z = z;
+        rp.intensity = read_intensity(p);
+        rp.t_sec = ts;
+        rp.ring = read_ring(p);
+        rp.col = 0;
+        pts.push_back(rp);
+      }
     }
-     //pub_func(pl_surf, pub_full, msg->header.stamp);
-     pub_func(pl_surf, pub_corn, msg->header.stamp);
+
+    if (!std::isfinite(t0) || !std::isfinite(t1))
+    {
+      ROS_WARN_THROTTLE(1.0, "RSM1: no valid points with timestamp");
+      start_time = header_sec;
+      end_time = header_sec;
+      return;
+    }
+    start_time = t0;
+    end_time = t1;
+
+    pl_corn.reserve(pts.size());
+    pl_surf.reserve(pts.size());
+
+    if (feature_enabled)
+    {
+      for (int i = 0; i < N_SCANS; i++)
+      {
+        pl_buff[i].clear();
+        pl_buff[i].reserve(pts.size());
+      }
+      for (size_t k = 0; k < pts.size(); ++k)
+      {
+        const RawPt &ori = pts[k];
+        const double range = std::sqrt(ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
+        if (range >= 150.0 || range <= blind) continue;
+        PointType added_pt;
+        added_pt.x = ori.x;
+        added_pt.y = ori.y;
+        added_pt.z = ori.z;
+        added_pt.intensity = ori.intensity;
+        added_pt.normal_x = 0;
+        added_pt.normal_y = 0;
+        added_pt.normal_z = 0;
+        added_pt.curvature = static_cast<float>((ori.t_sec - start_time) * 1000.0); // ms
+        const int line = organized ? ori.col : (ori.ring < N_SCANS ? ori.ring : 0);
+        if (line >= 0 && line < N_SCANS) pl_buff[line].push_back(added_pt);
+      }
+      for (int j = 0; j < N_SCANS; j++)
+      {
+        PointCloudXYZI &pl = pl_buff[j];
+        int linesize = pl.size();
+        vector<orgtype> &types = typess[j];
+        types.clear();
+        types.resize(linesize);
+        if (linesize <= 1) continue;
+        linesize--;
+        for (uint i = 0; i < linesize; i++)
+        {
+          types[i].range = sqrt(pl[i].x * pl[i].x + pl[i].y * pl[i].y);
+          vx = pl[i].x - pl[i + 1].x;
+          vy = pl[i].y - pl[i + 1].y;
+          vz = pl[i].z - pl[i + 1].z;
+          types[i].dista = vx * vx + vy * vy + vz * vz;
+        }
+        types[linesize].range = sqrt(pl[linesize].x * pl[linesize].x + pl[linesize].y * pl[linesize].y);
+        give_feature(pl, types);
+      }
+    }
+    else
+    {
+      for (size_t k = 0; k < pts.size(); ++k)
+      {
+        const RawPt &ori = pts[k];
+        const double range = std::sqrt(ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
+        if (range >= 150.0 || range <= blind) continue;
+        PointType added_pt;
+        added_pt.x = ori.x;
+        added_pt.y = ori.y;
+        added_pt.z = ori.z;
+        added_pt.intensity = ori.intensity;
+        added_pt.normal_x = 0;
+        added_pt.normal_y = 0;
+        added_pt.normal_z = 0;
+        added_pt.curvature = static_cast<float>((ori.t_sec - start_time) * 1000.0); // ms
+        pl_surf.points.push_back(added_pt);
+      }
+      pl_surf.width = static_cast<uint32_t>(pl_surf.points.size());
+      pl_surf.height = 1;
+      pl_surf.is_dense = true;
+      std::cout << " point_size_downsample: " << pl_surf.size() << std::endl;
+    }
+    pub_func(pl_surf, pub_corn, msg->header.stamp);
 }
 
 void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)

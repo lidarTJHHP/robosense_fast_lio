@@ -78,7 +78,8 @@ POINT_CLOUD_REGISTER_POINT_STRUCT(ouster_ros::Point,
     (std::uint16_t, ambient, ambient)
     (std::uint32_t, range, range)
 )
-//rjy
+// Official rs_driver layout (optional). Apollo bags are parsed manually in robosenseM1_handler
+// (uint32 intensity, no ring, often unorganized height=1).
 namespace robosenseM1_ros {
     struct Point {
         PCL_ADD_POINT4D

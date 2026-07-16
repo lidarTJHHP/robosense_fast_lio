@@ -306,8 +306,17 @@ void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
         double start_time, end_time;
         p_pre->process(msg, ptr, 0, 1, start_time, end_time);
         lidar_buffer.push_back(ptr);
-        time_buffer.push_back(msg->header.stamp.toSec());
-        last_timestamp_lidar = msg->header.stamp.toSec();
+        // RSM1 sync uses time_buffer as scan-end: beg = end - last_curvature
+        if (p_pre->lidar_type == RSM1)
+        {
+            time_buffer.push_back(end_time);
+            last_timestamp_lidar = end_time;
+        }
+        else
+        {
+            time_buffer.push_back(msg->header.stamp.toSec());
+            last_timestamp_lidar = msg->header.stamp.toSec();
+        }
         sig_buffer.notify_all();
     }
     s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
