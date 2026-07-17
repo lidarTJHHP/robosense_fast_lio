@@ -101,7 +101,7 @@ Visualization Manager:
           Use Fixed Frame: true
           Use rainbow: true
           Value: true
-        - Alpha: 0.5
+        - Alpha: 0.10000000149011612
           Autocompute Intensity Bounds: true
           Autocompute Value Bounds:
             Max Value: 15
@@ -112,14 +112,14 @@ Visualization Manager:
           Class: rviz/PointCloud2
           Color: 255; 255; 255
           Color Transformer: Intensity
-          Decay Time: 20
+          Decay Time: 1000
           Enabled: true
-          Invert Rainbow: false
+          Invert Rainbow: true
           Max Color: 255; 255; 255
           Min Color: 0; 0; 0
           Name: currPoints
           Position Transformer: XYZ
-          Queue Size: 10000
+          Queue Size: 100000
           Selectable: true
           Size (Pixels): 1
           Size (m): 0.009999999776482582
