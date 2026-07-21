@@ -1,37 +1,41 @@
 common:
-    lid_topic:  "/apollo/sensor/rslidar/up/PointCloud2"
-    imu_topic:  "/apollo/sensor/gnss/imu2" # /mavros/imu/data /ouster/imu /imu/data
-    time_sync_en: false         # ONLY turn on when external time synchronization is really not possible
-    time_offset_lidar_to_imu: 0.0 # Time offset between lidar and IMU calibrated by other algorithms, e.g. LI-Init (can be found in README).
-                                  # This param will take effect no matter what time_sync_en is. So if the time offset is not known exactly, please set as 0.0
+    lid_topic: "/apollo/sensor/rslidar/up/PointCloud2"
+    imu_topic: "/apollo/sensor/gnss/imu2" # /mavros/imu/data /ouster/imu /imu/data
+    time_sync_en: false # ONLY turn on when external time synchronization is really not possible
+    time_offset_lidar_to_imu:
+        0.0 # Time offset between lidar and IMU calibrated by other algorithms, e.g. LI-Init (can be found in README).
+        # This param will take effect no matter what time_sync_en is. So if the time offset is not known exactly, please set as 0.0
 
 preprocess:
-    lidar_type: 5                # 1 for Livox serials LiDAR, 2 for Velodyne LiDAR, 3 for ouster LiDAR,
+    lidar_type: 5 # 1 for Livox serials LiDAR, 2 for Velodyne LiDAR, 3 for ouster LiDAR,
     scan_line: 5
-    timestamp_unit: 0                 # 0-second, 1-milisecond, 2-microsecond, 3-nanosecond.
+    timestamp_unit: 0 # 0-second, 1-milisecond, 2-microsecond, 3-nanosecond.
     blind: 0.0
 
 mapping:
-    max_search_dist_surf: 1.0 # default: 5
+    max_search_dist_surf: 5.0 # default: 5
     num_sub_cloud: 1
     acc_cov: 0.1
     gyr_cov: 0.1
     b_acc_cov: 0.0001
     b_gyr_cov: 0.0001
-    fov_degree:    120
-    det_range:     200.0
-    extrinsic_est_en:  false      # true: enable the online estimation of IMU-LiDAR extrinsic
-    extrinsic_T: [ 0.0, 0.0, 0.0 ]
-    extrinsic_R: [1, 0, 0,
-                  0, 1, 0,
-                  0, 0, 1]
+    fov_degree: 120
+    det_range: 200.0
+    extrinsic_est_en: true # true: enable the online estimation of IMU-LiDAR extrinsic
+    extrinsic_T: [0.0, 0.0, 0.0]
+    extrinsic_R: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    # extrinsic_T: [4.4143, 0.2449, -1.9771]
+    # extrinsic_R:
+    #     [0.99824, 0.00595, 0.05893,
+    #      0.00569, -0.99997, 0.00443,
+    #      0.05896, -0.00408, -0.99825]
 
 publish:
-    path_en:  true
-    scan_publish_en:  true       # false: close all the point cloud output
-    dense_publish_en: true       # false: low down the points number in a global-frame point clouds scan.
-    scan_bodyframe_pub_en: true  # true: output the point cloud scans in IMU-body-frame
+    path_en: true
+    scan_publish_en: true # false: close all the point cloud output
+    dense_publish_en: true # false: low down the points number in a global-frame point clouds scan.
+    scan_bodyframe_pub_en: true # true: output the point cloud scans in IMU-body-frame
 
 pcd_save:
     pcd_save_en: true
-    interval: 100                 # save every N frames; smaller = more frequent, less memory risk
+    interval: 300 # save every N frames; smaller = more frequent, less memory risk
