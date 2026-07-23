@@ -442,6 +442,7 @@ void Preprocess::robosenseM1_handler(const sensor_msgs::PointCloud2::ConstPtr &m
     double t0 = std::numeric_limits<double>::infinity();
     double t1 = -std::numeric_limits<double>::infinity();
 
+    std::cout << "organized: " << organized << std::endl;
     if (organized)
     {
       for (int w = 0; w < width; ++w)
