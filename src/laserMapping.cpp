@@ -678,6 +678,16 @@ void publish_frame_body(const ros::Publisher &pubLaserCloudFull_body) {
   publish_count -= PUBFRAME_PERIOD;
 }
 
+// Undistorted points in LiDAR frame (for Scan Context / SC-PGO).
+void publish_frame_lidar(const ros::Publisher &pubLaserCloudFull_lidar) {
+  sensor_msgs::PointCloud2 laserCloudmsg;
+  pcl::toROSMsg(*feats_undistort, laserCloudmsg);
+  laserCloudmsg.header.stamp = ros::Time().fromSec(lidar_end_time);
+  laserCloudmsg.header.frame_id = "lidar";
+  pubLaserCloudFull_lidar.publish(laserCloudmsg);
+  publish_count -= PUBFRAME_PERIOD;
+}
+
 void publish_effect_world(const ros::Publisher &pubLaserCloudEffect) {
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(effct_feat_num, 1));
   for (int i = 0; i < effct_feat_num; i++) {
@@ -1059,6 +1069,8 @@ int main(int argc, char **argv) {
       nh.advertise<sensor_msgs::PointCloud2>("/cloud_registered", 100000);
   ros::Publisher pubLaserCloudFull_body =
       nh.advertise<sensor_msgs::PointCloud2>("/cloud_registered_body", 100000);
+  ros::Publisher pubLaserCloudFull_lidar =
+      nh.advertise<sensor_msgs::PointCloud2>("/cloud_registered_lidar", 100000);
   ros::Publisher pubLaserCloudEffect =
       nh.advertise<sensor_msgs::PointCloud2>("/cloud_effected", 100000);
   ros::Publisher pubLaserCloudMap =
@@ -1200,8 +1212,10 @@ int main(int argc, char **argv) {
       /******* Publish points *******/
       if (path_en) publish_path(pubPath);
       if (scan_pub_en || pcd_save_en) publish_frame_world(pubLaserCloudFull);
-      if (scan_pub_en && scan_body_pub_en)
+      if (scan_pub_en && scan_body_pub_en) {
         publish_frame_body(pubLaserCloudFull_body);
+        publish_frame_lidar(pubLaserCloudFull_lidar);
+      }
       // publish_effect_world(pubLaserCloudEffect);
       // publish_map(pubLaserCloudMap);
 
