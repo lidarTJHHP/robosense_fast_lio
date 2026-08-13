@@ -1,18 +1,25 @@
 common:
-    lid_topic:  "/rslidar_points"
-    imu_topic:  "/imu/data" # /mavros/imu/data /ouster/imu /imu/data
-    time_sync_en: false         # ONLY turn on when external time synchronization is really not possible
-    time_offset_lidar_to_imu: 0.0 # Time offset between lidar and IMU calibrated by other algorithms, e.g. LI-Init (can be found in README).
-                                  # This param will take effect no matter what time_sync_en is. So if the time offset is not known exactly, please set as 0.0
+    lid_topic:  "/rslidar_front_points"
+    imu_topic:  "/rslidar_front_imu_data"
+    time_sync_en: false
+    time_offset_lidar_to_imu: 0.0
+    # Contest Airy IMU already includes gravity and is in the lidar-IMU frame.
+    # Do NOT enable the Apollo RFU/gravity patch.
+    imu_rfu_to_frd_and_fix_gravity: false
+    # Contest /rslidar_front_imu_data linear_acceleration is in g (norm ~ 1).
+    imu_acc_unit_g: true
+    imu_gravity_magnitude: 9.806
+    # Contest TUM file name under results/, e.g. scene_0001 / scene_0002
+    seq_name: "scene_0001"
 
 preprocess:
-    lidar_type: 5                # 1 for Livox serials LiDAR, 2 for Velodyne LiDAR, 3 for ouster LiDAR,
+    lidar_type: 5                # RSM1 handler (manual PointCloud2 parse)
     scan_line: 96
-    timestamp_unit: 0                 # 0-second, 1-milisecond, 2-microsecond, 3-nanosecond.
-    blind: 0
+    timestamp_unit: 0            # 0-second, 1-ms, 2-us, 3-ns
+    blind: 0.5
 
 mapping:
-    max_search_dist_surf: 1.0 # default: 5
+    max_search_dist_surf: 1.0
     num_sub_cloud: 1
     acc_cov: 0.1
     gyr_cov: 0.1
@@ -20,19 +27,19 @@ mapping:
     b_gyr_cov: 0.0001
     fov_degree:    120
     det_range:     200.0
-    extrinsic_est_en:  false      # true: enable the online estimation of IMU-LiDAR extrinsic
-    extrinsic_T: [ 0.0, 0.0, 0.0 ]
-    extrinsic_R: [1, 0, 0,
-                  0, 1, 0,
-                  0, 0, 1]
+    extrinsic_est_en:  false
+    # p_imu = R_imu_lidar * p_lidar + t_imu_lidar  (contest calibration/lidar_imu.yaml)
+    extrinsic_T: [ 0.00425, 0.00418, -0.00446 ]
+    extrinsic_R: [-0.0082098427130477, -0.9999652081824480, 0.0014767895111225,
+                  -0.9999587578050865, 0.0082155072710765, 0.0038714505275241,
+                  -0.0038834484076902, -0.0014449446051793, -0.9999914154449288]
 
 publish:
     path_en:  true
-    scan_publish_en:  true       # false: close all the point cloud output
-    dense_publish_en: true       # false: low down the points number in a global-frame point clouds scan.
-    scan_bodyframe_pub_en: true  # true: output the point cloud scans in IMU-body-frame
+    scan_publish_en:  true
+    dense_publish_en: true
+    scan_bodyframe_pub_en: true
 
 pcd_save:
-    pcd_save_en: true
-    interval: -1                 # how many LiDAR frames saved in each pcd file;
-                                 # -1 : all frames will be saved in ONE pcd file, may lead to memory crash when having too much frames.
+    pcd_save_en: false
+    interval: -1

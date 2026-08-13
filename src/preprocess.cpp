@@ -442,7 +442,6 @@ void Preprocess::robosenseM1_handler(const sensor_msgs::PointCloud2::ConstPtr &m
     double t0 = std::numeric_limits<double>::infinity();
     double t1 = -std::numeric_limits<double>::infinity();
 
-    std::cout << "organized: " << organized << std::endl;
     if (organized)
     {
       for (int w = 0; w < width; ++w)
@@ -519,7 +518,7 @@ void Preprocess::robosenseM1_handler(const sensor_msgs::PointCloud2::ConstPtr &m
       {
         const RawPt &ori = pts[k];
         const double range = std::sqrt(ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
-        if (range >= 150.0 || range <= blind) continue;
+        if (range >= 200.0 || range <= blind) continue;
         PointType added_pt;
         added_pt.x = ori.x;
         added_pt.y = ori.y;
@@ -559,7 +558,7 @@ void Preprocess::robosenseM1_handler(const sensor_msgs::PointCloud2::ConstPtr &m
       {
         const RawPt &ori = pts[k];
         const double range = std::sqrt(ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
-        if (range >= 150.0 || range <= blind) continue;
+        if (range >= 200.0 || range <= blind) continue;
         PointType added_pt;
         added_pt.x = ori.x;
         added_pt.y = ori.y;
@@ -574,7 +573,6 @@ void Preprocess::robosenseM1_handler(const sensor_msgs::PointCloud2::ConstPtr &m
       pl_surf.width = static_cast<uint32_t>(pl_surf.points.size());
       pl_surf.height = 1;
       pl_surf.is_dense = true;
-      std::cout << " point_size_downsample: " << pl_surf.size() << std::endl;
     }
     pub_func(pl_surf, pub_corn, msg->header.stamp);
 }

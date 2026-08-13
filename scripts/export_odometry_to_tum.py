@@ -28,7 +28,7 @@ def export_odometry(bag_path, topic, output_path, start_time=None, end_time=None
 
     with rosbag.Bag(bag_path, "r") as bag, open(output_path, "w") as out:
         for _, msg, t in bag.read_messages(topics=[topic]):
-            stamp = t.to_sec()
+            stamp = msg.header.stamp.to_sec()
             if start_time is not None and stamp < start_time:
                 continue
             if end_time is not None and stamp > end_time:

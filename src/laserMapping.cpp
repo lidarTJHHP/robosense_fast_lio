@@ -84,6 +84,7 @@ int kdtree_size_st = 0, kdtree_size_end = 0, add_point_size = 0,
 bool runtime_pos_log = false, pcd_save_en = false, time_sync_en = false,
      extrinsic_est_en = true, path_en = true;
 bool imu_rfu_to_frd_and_fix_gravity = false;
+bool imu_acc_unit_g = false;
 /**************************/
 
 float res_last[100000] = {0.0};
@@ -91,12 +92,14 @@ float DET_RANGE = 300.0f;
 const float MOV_THRESHOLD = 1.5f;
 double time_diff_lidar_to_imu = 0.0;
 double imu_gravity_magnitude = 9.806;
+double lidar_header_time = 0.0;
+ofstream fout_tum;
 
 mutex mtx_buffer;
 condition_variable sig_buffer;
 
 string root_dir = ROOT_DIR;
-string map_file_path, lid_topic, imu_topic;
+string map_file_path, lid_topic, imu_topic, seq_name, tum_output_path;
 
 double res_mean_last = 0.05, total_residual = 0.0;
 double last_timestamp_lidar = 0, last_timestamp_imu = -1.0;
@@ -120,6 +123,7 @@ vector<PointVector> Nearest_Points;
 vector<double> extrinT(3, 0.0);
 vector<double> extrinR(9, 0.0);
 deque<double> time_buffer;
+deque<double> lidar_header_buffer;
 deque<PointCloudXYZI::Ptr> lidar_buffer;
 deque<sensor_msgs::Imu::ConstPtr> imu_buffer;
 
@@ -310,6 +314,8 @@ void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg) {
   if (msg->header.stamp.toSec() < last_timestamp_lidar) {
     ROS_ERROR("lidar loop back, clear buffer");
     lidar_buffer.clear();
+    time_buffer.clear();
+    lidar_header_buffer.clear();
   }
 
   if (p_pre->lidar_type == RSM1_BREAK) {
@@ -320,6 +326,7 @@ void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg) {
                      end_time);
       lidar_buffer.push_back(ptr);
       time_buffer.push_back(start_time);
+      lidar_header_buffer.push_back(msg->header.stamp.toSec());
       last_timestamp_lidar = start_time;
       sig_buffer.notify_all();
     }
@@ -330,6 +337,7 @@ void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg) {
     p_pre->process(msg, ptr, 0, 1, start_time, end_time);
     lidar_buffer.push_back(ptr);
     // RSM1 sync uses time_buffer as scan-end: beg = end - last_curvature
+    lidar_header_buffer.push_back(msg->header.stamp.toSec());
     if (p_pre->lidar_type == RSM1) {
       time_buffer.push_back(end_time);
       last_timestamp_lidar = end_time;
@@ -385,6 +393,12 @@ void imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in) {
   publish_count++;
   // cout<<"IMU got at: "<<msg_in->header.stamp.toSec()<<endl;
   sensor_msgs::Imu::Ptr msg(new sensor_msgs::Imu(*msg_in));
+
+  if (imu_acc_unit_g) {
+    msg->linear_acceleration.x *= imu_gravity_magnitude;
+    msg->linear_acceleration.y *= imu_gravity_magnitude;
+    msg->linear_acceleration.z *= imu_gravity_magnitude;
+  }
 
   if (imu_rfu_to_frd_and_fix_gravity) {
     // Recorded IMU frame: RFU [right, forward, up].
@@ -526,6 +540,12 @@ bool sync_packages(MeasureGroup &meas) {
 
   lidar_buffer.pop_front();
   time_buffer.pop_front();
+  if (!lidar_header_buffer.empty()) {
+    lidar_header_time = lidar_header_buffer.front();
+    lidar_header_buffer.pop_front();
+  } else {
+    lidar_header_time = meas.lidar_beg_time;
+  }
   lidar_pushed = false;
   return true;
 }
@@ -722,10 +742,21 @@ void set_posestamp(T &out) {
 void publish_odometry(const ros::Publisher &pubOdomAftMapped) {
   odomAftMapped.header.frame_id = "camera_init";
   odomAftMapped.child_frame_id = "body";
-  odomAftMapped.header.stamp = ros::Time().fromSec(
-      lidar_end_time);  // ros::Time().fromSec(lidar_end_time);
+  // Contest matching uses LiDAR header.stamp (max association 0.05 s).
+  const double odom_stamp =
+      lidar_header_time > 0.0 ? lidar_header_time : lidar_end_time;
+  odomAftMapped.header.stamp = ros::Time().fromSec(odom_stamp);
   set_posestamp(odomAftMapped.pose);
   pubOdomAftMapped.publish(odomAftMapped);
+  if (fout_tum.is_open()) {
+    fout_tum << odom_stamp << " " << odomAftMapped.pose.pose.position.x << " "
+             << odomAftMapped.pose.pose.position.y << " "
+             << odomAftMapped.pose.pose.position.z << " "
+             << odomAftMapped.pose.pose.orientation.x << " "
+             << odomAftMapped.pose.pose.orientation.y << " "
+             << odomAftMapped.pose.pose.orientation.z << " "
+             << odomAftMapped.pose.pose.orientation.w << std::endl;
+  }
   auto P = kf.get_P();
   for (int i = 0; i < 6; i++) {
     int k = i < 3 ? i + 3 : i - 3;
@@ -897,11 +928,13 @@ int main(int argc, char **argv) {
   nh.param<string>("map_file_path", map_file_path, "");
   nh.param<string>("common/lid_topic", lid_topic, "/livox/lidar");
   nh.param<string>("common/imu_topic", imu_topic, "/livox/imu");
+  nh.param<string>("common/seq_name", seq_name, string(""));
   nh.param<bool>("common/time_sync_en", time_sync_en, false);
   nh.param<double>("common/time_offset_lidar_to_imu", time_diff_lidar_to_imu,
                    0.0);
   nh.param<bool>("common/imu_rfu_to_frd_and_fix_gravity",
                  imu_rfu_to_frd_and_fix_gravity, false);
+  nh.param<bool>("common/imu_acc_unit_g", imu_acc_unit_g, false);
   nh.param<double>("common/imu_gravity_magnitude", imu_gravity_magnitude,
                    9.806);
   nh.param<double>("filter_size_corner", filter_size_corner_min, 0.5);
@@ -939,6 +972,11 @@ int main(int argc, char **argv) {
            "converting RFU to FRD");
   } else {
     ROS_INFO("Recorded RFU gravity-free IMU -> FRD correction: disabled");
+  }
+  if (imu_acc_unit_g) {
+    ROS_WARN_STREAM(
+        "IMU linear_acceleration is treated as g and scaled by "
+        << imu_gravity_magnitude << " to m/s^2");
   }
 
   path.header.stamp = ros::Time::now();
@@ -1058,6 +1096,24 @@ int main(int argc, char **argv) {
          << " timestamped log files opened: " << log_timestamp << endl;
   else
     cout << "~~~~" << ROOT_DIR << " doesn't exist" << endl;
+
+  const string result_dir = string(ROOT_DIR) + "results";
+  boost::system::error_code result_ec;
+  boost::filesystem::create_directories(result_dir, result_ec);
+  if (result_ec) {
+    ROS_WARN_STREAM("Failed to create results dir " << result_dir << ": "
+                                                    << result_ec.message());
+  }
+  const string tum_name =
+      seq_name.empty() ? ("odometry_" + log_timestamp) : seq_name;
+  tum_output_path = result_dir + "/" + tum_name + ".txt";
+  fout_tum.open(tum_output_path, ios::out);
+  if (fout_tum) {
+    fout_tum << std::fixed << std::setprecision(9);
+    ROS_INFO_STREAM("Writing TUM odometry to " << tum_output_path);
+  } else {
+    ROS_WARN_STREAM("Failed to open TUM odometry file " << tum_output_path);
+  }
 
   /*** ROS subscribe initialization ***/
   ros::Subscriber sub_pcl =
@@ -1295,6 +1351,11 @@ int main(int argc, char **argv) {
   // save_pcd_map();
   fout_out.close();
   fout_pre.close();
+  if (fout_tum.is_open()) {
+    fout_tum.flush();
+    fout_tum.close();
+    ROS_INFO_STREAM("TUM odometry saved to " << tum_output_path);
+  }
 
   if (runtime_pos_log) {
     vector<double> t, s_vec, s_vec2, s_vec3, s_vec4, s_vec5, s_vec6, s_vec7;
